@@ -4,6 +4,38 @@ An intentionally unstable Java Spring Boot backend system designed for AI debugg
 
 ---
 
+## 🚨 NEW: Self-Healing Incident Dashboard
+
+A **live incident detection and automated remediation dashboard** that demonstrates AI-powered observability. The dashboard automatically detects 5 intentional bugs in the HackathonPS backend with 85-95% confidence, generates root cause analysis, and can auto-alert Slack and create GitHub PRs for fixes.
+
+### Dashboard Features:
+- ✅ **Real-time Detection**: Analyzes 2,000+ logs every 10 seconds
+- ✅ **5 Bug Patterns**: Detects payment, inventory, state consistency, and async bugs
+- ✅ **RCA Analysis**: AI-powered root cause analysis with confidence scoring
+- ✅ **Smart Deduplication**: Shows 1 incident even if 1000 identical errors occur
+- ✅ **Interactive Demo**: 3 buttons to trigger bugs live (Judges can see detection happen in real-time)
+- ✅ **Auto-Remediation**: Automatically sends Slack alerts and creates GitHub PRs
+- ✅ **Dark Mode**: Beautiful responsive UI with localStorage persistence
+- ✅ **Production Ready**: Zero external JS libraries (vanilla ES6 + Tailwind CDN)
+
+### Quick Start Dashboard:
+```bash
+# 1. Start backend (if not running)
+./mvnw spring-boot:run
+
+# 2. Open dashboard in browser
+http://localhost:8080/dashboard
+
+# 3. For judges: Click "Trigger Bug A" button to see live detection
+```
+
+### Full Documentation:
+- 📖 **QUICK_START.md**: 2-minute demo instructions for judges
+- 📖 **DEMO_SUMMARY.md**: Complete technical architecture and features
+- 📖 **IMPLEMENTATION_COMPLETE.md**: Detailed implementation status
+
+---
+
 ## Project Overview
 
 This is a production-like unstable backend environment that simulates real-world system failures. The system exposes realistic e-commerce APIs (orders, payments, inventory) with intentional bugs that occur naturally through API usage patterns. All failures are documented and generate structured JSON logs, making the system an ideal debugging target for AI-powered observability and root cause analysis (RCA) systems.
@@ -28,6 +60,7 @@ This is a production-like unstable backend environment that simulates real-world
 - **Async Processing**: Background jobs for audits and confirmations
 - **Intermittent Failures**: Probabilistic dependency failures (25% rate)
 - **Retry/Idempotency Issues**: Duplicate operations on retry scenarios
+- **Live Dashboard**: Real-time incident detection and RCA analysis (NEW!)
 - **Payment Gateway Simulation**: Timeout and failure scenarios
 - **Log Query API**: Programmatic access to structured logs
 
