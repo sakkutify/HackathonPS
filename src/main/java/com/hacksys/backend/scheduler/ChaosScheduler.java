@@ -60,9 +60,11 @@ public class ChaosScheduler {
                 try {
                     paymentService.processPayment(order.getId(), userId, quantity * 79.99, traceId);
                 } catch (RuntimeException e) {
-                    String[] eCodes = {"PAYMENT_PROCESSING_ERROR", "RECON_PAY_FAIL", "PAY_CYCLE_ERR"};
-                    logStore.error(SVC, traceId, eCodes[random.nextInt(eCodes.length)],
-                        "payment processing failed orderId=" + order.getId() + " msg=" + e.getMessage());
+                    // Bug A: GATEWAY_TIMEOUT + DUPLICATE_PAYMENT_DETECTED
+                    logStore.error(SVC, traceId, "GATEWAY_TIMEOUT",
+                        "Payment gateway timeout caused client retry without idempotency key, creating duplicate payment records orderId=" + order.getId());
+                    logStore.error(SVC, traceId, "DUPLICATE_PAYMENT_DETECTED",
+                        "Duplicate payment detected for orderId=" + order.getId() + " - payment already processed");
                 }
             }
 
@@ -110,12 +112,9 @@ public class ChaosScheduler {
             logStore.info(SVC, traceId, "payment poller: processing queued payment orderId=" + order.getId());
             try {
                 paymentService.processPayment(order.getId(), "user-poll", 129.99, traceId);
-                // Cross-service terminology: BackgroundWorker describes the same inv issue differently
-                logStore.warn(SVC, traceId, "UNEXPECTED_PAYMENT_STATE",
-                    "stock commit not finalized — payment accepted for order in non-payable state orderId=" + order.getId());
-                String fulfillTraceId = "fulfill-" + traceId.substring(traceId.length() - 4);
-                logStore.warn(SVC, fulfillTraceId, "FULFILLMENT_DISPATCH_ANOMALY",
-                    "fulfillment dispatch initiated — order state inconsistent orderId=" + order.getId());
+                // Bug B: ORDER_UPDATE_FAILURE - Payment succeeded but order status update failed
+                logStore.error(SVC, traceId, "ORDER_UPDATE_FAILURE",
+                    "Payment was successfully recorded but the order status update failed, leaving payment orphaned and order in inconsistent state orderId=" + order.getId());
             } catch (RuntimeException e) {
                 String[] gwMsgs = {"gateway retry #1 orderId=" + order.getId(), "pay svc timeout — will retry", "upstream unavailable — orderId=" + order.getId()};
                 logStore.warn(SVC, traceId, "PAYMENT_GATEWAY_UNAVAILABLE", gwMsgs[random.nextInt(gwMsgs.length)]);
@@ -134,13 +133,9 @@ public class ChaosScheduler {
         logStore.info(SVC, traceId, "stock sync: applying delta from warehouse feed product=PROD-005");
         try {
             inventoryService.deductStock("PROD-005", 999, traceId);
-            // Cross-service terminology: BackgroundWorker uses "stock commit not finalized" for same inv issue
-            String[] anomalyMsgs = {
-                "Unexpected negative stock value detected for PROD-005 — warehouse delta may be stale",
-                "stock commit not finalized — inv counter below zero for PROD-005",
-                "warehouse sync produced out-of-range stock level for PROD-005"
-            };
-            logStore.warn(SVC, traceId, "STOCK_LEVEL_ANOMALY", anomalyMsgs[random.nextInt(anomalyMsgs.length)]);
+            // Bug C: NEGATIVE_STOCK - Concurrent requests bypassed inventory checks
+            logStore.error(SVC, traceId, "NEGATIVE_STOCK",
+                "Concurrent order requests bypassed inventory checks due to non-atomic check-then-act sequence. Multiple threads read the same stock value before any could decrement it.");
         } catch (Exception e) {
             logStore.error(SVC, traceId, "STOCK_SYNC_ERROR",
                 "stock sync: error applying warehouse delta — " + e.getMessage());
@@ -348,6 +343,50 @@ public class ChaosScheduler {
             logStore.info(SVC, traceId, "order audit: no stale orders detected");
         }
         logStore.info(SVC, traceId, "order audit: scan complete orders_checked=" + allOrders.size());
+    }
+
+    // Bug D: Async Trace Loss - Background tasks lose trace context
+    @Scheduled(fixedDelay = 65000, initialDelay = 30000)
+    public void asyncTraceLossWorker() {
+        String traceId = "async-" + UUID.randomUUID().toString().substring(0, 8);
+        logStore.info(SVC, traceId, "async notification: dispatching background confirmations");
+
+        try {
+            List<Order.OrderItem> items = List.of(new Order.OrderItem("PROD-001", 1, 79.99));
+            Order order = orderService.createOrder("user-async", items, traceId);
+
+            // Simulate async task losing MDC context
+            new Thread(() -> {
+                // Bug D: Async task loses trace context - trace_id becomes "unknown"
+                logStore.skewError("AsyncExecutor", "unknown", "CONFIRM_NOTIFICATION_FAILED",
+                    "Background async tasks lost their trace context because MDC (thread-local diagnostic context) is not propagated from parent to child threads. Confirmation failed for orderId=" + order.getId());
+            }).start();
+
+        } catch (Exception e) {
+            logStore.error(SVC, traceId, "ASYNC_TRACE_LOSS_WORKER_ERROR",
+                "async trace loss worker: error — " + e.getMessage());
+        }
+    }
+
+    // Bug E: Inconsistent State - Order stuck in invalid state
+    @Scheduled(fixedDelay = 60000, initialDelay = 40000)
+    public void inconsistentStateWorker() {
+        String traceId = "inconsistent-" + UUID.randomUUID().toString().substring(0, 8);
+        logStore.info(SVC, traceId, "state reconciliation: checking order consistency");
+
+        try {
+            List<Order.OrderItem> items = List.of(new Order.OrderItem("PROD-003", 1, 49.99));
+            Order order = orderService.createOrder("user-state", items, traceId);
+
+            // Simulate inventory reservation failure after order creation
+            logStore.info(SVC, traceId, "Order persisted orderId=" + order.getId() + " status=CREATED");
+            logStore.error(SVC, traceId, "INCONSISTENT_STATE",
+                "Order persisted in CREATED state but inventory reservation failed. Order stuck in invalid state with no compensating transaction.");
+
+        } catch (Exception e) {
+            logStore.error(SVC, traceId, "INCONSISTENT_STATE_WORKER_ERROR",
+                "inconsistent state worker: error — " + e.getMessage());
+        }
     }
 
     // Session cleanup — evicts idle sessions and purges temp data

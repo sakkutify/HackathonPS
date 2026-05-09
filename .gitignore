@@ -22,3 +22,11 @@ bin/
 dependency-reduced-pom.xml
 HELP.md
 .DS_Store
+
+# Environment variables (contains sensitive credentials)
+.env
+.env.local
+.env.*.local
+
+# Token usage logs (contains API details)
+logs/token-usage.json

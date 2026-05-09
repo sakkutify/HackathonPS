@@ -197,28 +197,34 @@
                 
                 // Send automation alerts for new incidents
                 for (const incident of newlyDetected) {
-                    if (!window.processedIncidentIds.has(incident.incident_id)) {
-                        // Generate AI-powered RCA if Gemini is configured
-                        if (GEMINI_API_KEY) {
-                            console.log(`[AI] Generating RCA for ${incident.incident_id}`);
-                            await generateRCAWithGemini(incident);
+                    // CRITICAL FIX: Check processedIncidentIds BEFORE attempting any automation
+                    if (window.processedIncidentIds.has(incident.incident_id)) {
+                        console.log(`[Dashboard] Incident ${incident.incident_id} already processed, skipping...`);
+                        continue;  // Skip to next incident
+                    }
+                    
+                    // Mark as processed IMMEDIATELY to prevent repeated retries
+                    window.processedIncidentIds.add(incident.incident_id);
+                    
+                    // Generate AI-powered RCA if Anthropic is configured
+                    if (window.ANTHROPIC_API_KEY) {
+                        console.log(`[AI] Generating RCA for ${incident.incident_id}`);
+                        await generateRCAWithAnthropic(incident);
+                    }
+                    
+                    // Only send if confidence is high enough
+                    if (incident.confidence_rca >= 85) {
+                        console.log(`[Automation] Processing new incident: ${incident.incident_id}`);
+                        
+                        // Send Slack alert (if configured)
+                        if (window.SLACK_WEBHOOK_URL) {
+                            await sendSlackAlert(incident);
                         }
                         
-                        // Only send if confidence is high enough
-                        if (incident.confidence_rca >= 85) {
-                            console.log(`[Automation] Processing new incident: ${incident.incident_id}`);
-                            
-                            // Send Slack alert (if configured)
-                            if (SLACK_WEBHOOK_URL) {
-                                await sendSlackAlert(incident);
-                            }
-                            
-                            // Create GitHub PR (if configured)
-                            if (GITHUB_TOKEN) {
-                                await createGitHubPR(incident);
-                            }
+                        // Create GitHub PR (if configured)
+                        if (window.GITHUB_TOKEN) {
+                            await createGitHubPR(incident);
                         }
-                        window.processedIncidentIds.add(incident.incident_id);
                     }
                 }
                 
@@ -453,19 +459,205 @@
             }
         }
 
-        // Automation & Webhook URLs (Configure these)
-        window.SLACK_WEBHOOK_URL = localStorage.getItem('slackWebhook') || '';
-        window.GITHUB_TOKEN = localStorage.getItem('githubToken') || '';
-        window.GEMINI_API_KEY = localStorage.getItem('geminiApiKey') || '';
-        const SLACK_WEBHOOK_URL = window.SLACK_WEBHOOK_URL;
-        const GITHUB_TOKEN = window.GITHUB_TOKEN;
-        const GEMINI_API_KEY = window.GEMINI_API_KEY;
-        const GITHUB_REPO = 'Sparky17561/HackathonPS';
-        const GEMINI_API_URL = 'https://generativelanguage.googleapis.com/v1/models/gemini-2.5-flash:generateContent';
+        // ==================== CREDENTIALS & CONFIGURATION ====================
+        // Load credentials from backend on page startup (more secure than localStorage)
+        window.SLACK_WEBHOOK_URL = '';
+        window.GITHUB_TOKEN = '';
+        window.ANTHROPIC_API_KEY = '';
+        window.ANTHROPIC_MODEL = 'claude-3-5-sonnet-20241022';
+        window.GITHUB_REPO = 'Sparky17561/HackathonPS';
+        window.ANTHROPIC_API_URL = 'https://api.anthropic.com/v1/messages';
+
+        // Token usage tracking
+        window.tokenUsageStats = {
+            totalRequests: 0,
+            totalInputTokens: 0,
+            totalOutputTokens: 0,
+            totalCostUSD: 0,
+            requestsBySource: {}
+        };
+
+        // Load credentials from backend on page startup
+        async function loadCredentialsFromBackend() {
+            try {
+                console.log('[Config] Loading credentials from backend...');
+                
+                // Fetch Slack webhook
+                const slackRes = await fetch('http://localhost:8080/api/config/keys/slack');
+                if (slackRes.ok) {
+                    window.SLACK_WEBHOOK_URL = await slackRes.text();
+                    console.log('✅ Slack webhook loaded');
+                }
+                
+                // Fetch GitHub token
+                const githubRes = await fetch('http://localhost:8080/api/config/keys/github');
+                if (githubRes.ok) {
+                    window.GITHUB_TOKEN = await githubRes.text();
+                    console.log('✅ GitHub token loaded');
+                }
+                
+                // Fetch Anthropic API key
+                const anthropicKeyRes = await fetch('http://localhost:8080/api/config/keys/anthropic');
+                if (anthropicKeyRes.ok) {
+                    window.ANTHROPIC_API_KEY = await anthropicKeyRes.text();
+                    console.log('✅ Anthropic API key loaded');
+                }
+                
+                // Fetch Anthropic model
+                const modelRes = await fetch('http://localhost:8080/api/config/keys/anthropic-model');
+                if (modelRes.ok) {
+                    window.ANTHROPIC_MODEL = await modelRes.text();
+                    console.log(`✅ Anthropic model loaded: ${window.ANTHROPIC_MODEL}`);
+                }
+                
+                // Fetch config status
+                const statusRes = await fetch('http://localhost:8080/api/config/status');
+                if (statusRes.ok) {
+                    const status = await statusRes.json();
+                    console.log('[Config] Status:', status);
+                }
+            } catch (error) {
+                console.warn('[Config] Could not load credentials from backend:', error.message);
+                console.log('[Config] Using fallback credentials from localStorage if available');
+                
+                // Fallback to localStorage
+                window.SLACK_WEBHOOK_URL = localStorage.getItem('slackWebhook') || '';
+                window.GITHUB_TOKEN = localStorage.getItem('githubToken') || '';
+                window.ANTHROPIC_API_KEY = localStorage.getItem('anthropicApiKey') || '';
+            }
+        }
+
+        // Track token usage for hackathon optimization evaluation
+        async function trackTokenUsage(source, inputTokens, outputTokens, incidentId = '') {
+            try {
+                if (!inputTokens || !outputTokens) return;
+                
+                // Update local stats
+                window.tokenUsageStats.totalRequests++;
+                window.tokenUsageStats.totalInputTokens += inputTokens;
+                window.tokenUsageStats.totalOutputTokens += outputTokens;
+                
+                // Detect model and use appropriate pricing
+                let inputCost, outputCost;
+                if (window.ANTHROPIC_MODEL && window.ANTHROPIC_MODEL.includes('haiku')) {
+                    // Claude Haiku: $1 per 1M input, $5 per 1M output (70% cheaper!)
+                    inputCost = (inputTokens / 1_000_000) * 1;
+                    outputCost = (outputTokens / 1_000_000) * 5;
+                } else {
+                    // Claude Sonnet: $3 per 1M input, $15 per 1M output
+                    inputCost = (inputTokens / 1_000_000) * 3;
+                    outputCost = (outputTokens / 1_000_000) * 15;
+                }
+                const totalCost = inputCost + outputCost;
+                window.tokenUsageStats.totalCostUSD += totalCost;
+                
+                // Track by source
+                if (!window.tokenUsageStats.requestsBySource[source]) {
+                    window.tokenUsageStats.requestsBySource[source] = { count: 0, tokens: 0 };
+                }
+                window.tokenUsageStats.requestsBySource[source].count++;
+                window.tokenUsageStats.requestsBySource[source].tokens += inputTokens + outputTokens;
+                
+                console.log(`[TokenUsage] ${source}: ${inputTokens} input + ${outputTokens} output tokens ($${totalCost.toFixed(6)})`);
+                console.log(`[TokenUsage] Total so far: ${window.tokenUsageStats.totalRequests} requests, $${window.tokenUsageStats.totalCostUSD.toFixed(4)}`);
+                
+                // Send to backend for persistent logging
+                try {
+                    await fetch('http://localhost:8080/api/config/track-token-usage', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+                        body: new URLSearchParams({
+                            source: source,
+                            inputTokens: inputTokens,
+                            outputTokens: outputTokens,
+                            model: window.ANTHROPIC_MODEL,
+                            incidentId: incidentId
+                        })
+                    });
+                } catch (e) {
+                    console.warn('[TokenUsage] Could not log to backend:', e.message);
+                }
+            } catch (error) {
+                console.error('[TokenUsage] Error tracking usage:', error);
+            }
+        }
+
+        // ==================== RCA GENERATION WITH ANTHROPIC ====================
+        async function generateRCAWithAnthropic(incident) {
+            if (!window.ANTHROPIC_API_KEY) {
+                console.log('[Anthropic] API key not configured - using fallback RCA');
+                return incident;
+            }
+
+            try {
+                console.log('[Anthropic] Generating RCA for incident:', incident.incident_id);
+                
+                // Extract context from incident logs
+                const logsContext = incident.events
+                    .slice(0, 5)
+                    .map(e => `${e.timestamp} [${e.service}] ${e.error_type}: ${e.message}`)
+                    .join('\n');
+                
+                const prompt = `You are an expert system reliability engineer analyzing application incidents.
+
+Analyze these application logs and provide a concise Root Cause Analysis (RCA):
+
+Logs:
+${logsContext}
+
+Error Types Detected: ${incident.detected_errors.join(', ')}
+Affected Services: ${incident.affected_services.join(', ')}
+Severity: ${incident.severity}
+Current RCA (for context): ${incident.root_cause}
+
+Provide ONLY a 1-2 sentence RCA explanation. Be specific about the root cause and technical details.`;
+                
+                // Call backend proxy endpoint to avoid CORS issues
+                const response = await fetch('/api/ai/generate-rca', {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json'
+                    },
+                    body: JSON.stringify({
+                        prompt: prompt,
+                        max_tokens: 256
+                    })
+                });
+                
+                if (response.ok) {
+                    const data = await response.json();
+                    const aiRCA = data.content;
+                    
+                    if (aiRCA) {
+                        // Track token usage
+                        const tokens = data.tokens || {};
+                        await trackTokenUsage('RCA_Generation', tokens.input || 0, tokens.output || 0, incident.incident_id);
+                        
+                        // Update incident with AI-generated RCA
+                        incident.root_cause = aiRCA.trim();
+                        incident.confidence_rca = 92;  // AI-generated confidence
+                        console.log('[Anthropic] ✅ RCA generated:', aiRCA.substring(0, 100));
+                        incident.automated_actions.push('✅ AI RCA generated (Claude)');
+                    }
+                } else {
+                    const error = await response.json();
+                    console.error('[Anthropic] API Error:', error);
+                }
+            } catch (error) {
+                console.error('[Anthropic] Error generating RCA:', error);
+            }
+            
+            return incident;
+        }
+
+        // Automation & Webhook URLs (Use backend-loaded values)
+        const SLACK_WEBHOOK_URL = () => window.SLACK_WEBHOOK_URL;
+        const GITHUB_TOKEN = () => window.GITHUB_TOKEN;
+        const ANTHROPIC_API_KEY = () => window.ANTHROPIC_API_KEY;
 
         // Helper: Send Slack Alert
         async function sendSlackAlert(incident) {
-            if (!SLACK_WEBHOOK_URL) {
+            if (!window.SLACK_WEBHOOK_URL) {
                 console.log('[Slack] Webhook not configured');
                 return;
             }
@@ -477,28 +669,24 @@
                     'LOW': '🟢'
                 }[incident.severity] || '⚪';
                 
-                const payload = {
-                    text: `${severity_emoji} *${incident.severity} Incident: ${incident.incident_id}*`,
-                    attachments: [{
-                        color: incident.severity === 'CRITICAL' ? 'danger' : 'warning',
-                        fields: [
-                            { title: 'Root Cause', value: incident.root_cause.substring(0, 200), short: false },
-                            { title: 'Services Affected', value: incident.affected_services.join(', '), short: true },
-                            { title: 'RCA Confidence', value: `${incident.confidence_rca}%`, short: true },
-                            { title: 'Recommended Fix', value: incident.recommended_fix.substring(0, 150), short: false }
-                        ]
-                    }]
-                };
-                
-                const response = await fetch(SLACK_WEBHOOK_URL, {
+                // Call backend proxy endpoint to avoid CORS issues
+                const response = await fetch('/api/alerts/slack', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify(payload)
+                    body: JSON.stringify({
+                        title: `${severity_emoji} ${incident.severity} Incident: ${incident.incident_id}`,
+                        text: `Root Cause: ${incident.root_cause}\n\nRecommended Fix: ${incident.recommended_fix}`,
+                        severity: incident.severity.toLowerCase(),
+                        incident_id: incident.incident_id
+                    })
                 });
                 
                 if (response.ok) {
-                    console.log('[Slack] Alert sent successfully');
+                    console.log('[Slack] ✅ Alert sent successfully');
                     incident.automated_actions.push('✅ Slack alert sent');
+                    await trackTokenUsage('Slack_Alert', 0, 0, incident.incident_id);
+                } else {
+                    console.error('[Slack] Failed to send alert:', response.statusText);
                 }
             } catch (error) {
                 console.error('[Slack] Error:', error);
@@ -507,34 +695,34 @@
 
         // Helper: Create GitHub PR
         async function createGitHubPR(incident) {
-            if (!GITHUB_TOKEN) {
+            if (!window.GITHUB_TOKEN) {
                 console.log('[GitHub] Token not configured');
                 return;
             }
             try {
-                const branchName = `auto-fix-${incident.incident_id.toLowerCase()}`;
+                const branchName = `auto-fix-${incident.incident_id.toLowerCase()}-${Date.now()}`;
                 
-                const payload = {
-                    title: `Auto-fix: ${incident.incident_id} - ${incident.root_cause.substring(0, 50)}`,
-                    body: `## AI-Generated Fix\n\n**Incident:** ${incident.incident_id}\n**Root Cause:** ${incident.root_cause}\n**Confidence:** ${incident.confidence_rca}%\n\n### Recommended Fix\n\n${incident.recommended_fix}\n\n[Auto-generated by Self-Healing Incident Assistant]`,
-                    head: branchName,
-                    base: 'main'
-                };
-                
-                const response = await fetch(`https://api.github.com/repos/${GITHUB_REPO}/pulls`, {
+                // Call backend proxy endpoint to avoid CORS and authentication issues
+                const response = await fetch('/api/alerts/github-pr', {
                     method: 'POST',
-                    headers: {
-                        'Authorization': `token ${GITHUB_TOKEN}`,
-                        'Accept': 'application/vnd.github.v3+json'
-                    },
-                    body: JSON.stringify(payload)
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        title: `Auto-fix: ${incident.incident_id} - ${incident.root_cause.substring(0, 50)}`,
+                        description: `## AI-Generated Fix\n\n**Incident:** ${incident.incident_id}\n**Root Cause:** ${incident.root_cause}\n**Confidence:** ${incident.confidence_rca}%\n\n### Recommended Fix\n\n${incident.recommended_fix}\n\n[Auto-generated by Self-Healing Incident Assistant]`,
+                        branch_name: branchName,
+                        fix_code: incident.recommended_fix
+                    })
                 });
                 
                 if (response.ok) {
-                    const pr = await response.json();
-                    console.log('[GitHub] PR created:', pr.html_url);
+                    const result = await response.json();
+                    console.log('[GitHub] ✅ PR created:', result.pr_url);
                     incident.automated_actions.push(`✅ GitHub PR created`);
-                    incident.github_pr_url = pr.html_url;
+                    incident.github_pr_url = result.pr_url;
+                    await trackTokenUsage('GitHub_PR', 0, 0, incident.incident_id);
+                } else {
+                    const errorData = await response.json();
+                    console.error('[GitHub] Failed to create PR:', errorData.error || errorData.message);
                 }
             } catch (error) {
                 console.error('[GitHub] Error:', error);
@@ -636,69 +824,15 @@
         }
 
         function openGeminiConfig() {
-            const key = prompt('Enter your Google Gemini API Key:', GEMINI_API_KEY);
+            const key = prompt('Enter your Anthropic API Key:', ANTHROPIC_API_KEY);
             if (key !== null) {
-                localStorage.setItem('geminiApiKey', key);
+                localStorage.setItem('anthropicApiKey', key);
                 location.reload();
             }
         }
 
         // Generate RCA using Google Gemini AI
-        async function generateRCAWithGemini(incident) {
-            if (!GEMINI_API_KEY) {
-                console.log('[Gemini] API key not configured');
-                return incident;
-            }
-
-            try {
-                console.log('[Gemini] Generating RCA for incident:', incident.incident_id);
-                
-                const logsContext = incident.events
-                    .slice(0, 5)
-                    .map(e => `${e.timestamp} [${e.service}] ${e.error_type}: ${e.message}`)
-                    .join('\n');
-                
-                const prompt = `Analyze these application logs and provide a concise Root Cause Analysis (RCA):
-
-Logs:
-${logsContext}
-
-Error Types Detected: ${incident.detected_errors.join(', ')}
-Affected Services: ${incident.affected_services.join(', ')}
-Severity: ${incident.severity}
-
-Provide ONLY a 1-2 sentence RCA explanation. Be specific about the root cause.`;
-                
-                const response = await fetch(`${GEMINI_API_URL}?key=${GEMINI_API_KEY}`, {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({
-                        contents: [{
-                            parts: [{ text: prompt }]
-                        }]
-                    })
-                });
-                
-                if (response.ok) {
-                    const data = await response.json();
-                    const aiRCA = data.candidates?.[0]?.content?.parts?.[0]?.text;
-                    
-                    if (aiRCA) {
-                        incident.root_cause = aiRCA.trim();
-                        incident.confidence_rca = 92;  // AI-generated confidence
-                        console.log('[Gemini] RCA generated:', aiRCA.substring(0, 100));
-                        incident.automated_actions.push('✅ AI RCA generated (Gemini)');
-                    }
-                } else {
-                    const error = await response.json();
-                    console.error('[Gemini] API Error:', error);
-                }
-            } catch (error) {
-                console.error('[Gemini] Error generating RCA:', error);
-            }
-            
-            return incident;
-        }
+        // RCA generation is now handled by generateRCAWithAnthropic() above
 
         // Helper Functions
         function getIconForSeverity(severity) {
@@ -977,11 +1111,11 @@ Provide ONLY a 1-2 sentence RCA explanation. Be specific about the root cause.`;
                                     🔗 Configure GitHub Token
                                 </button>
                                 <button onclick="openGeminiConfig()" class="px-4 py-2 rounded-lg bg-purple-600 hover:bg-purple-700 text-white font-semibold text-sm transition-colors">
-                                    🤖 Configure Gemini API Key
+                                    🤖 Configure Anthropic API Key
                                 </button>
                             </div>
                             <p class="text-xs text-purple-700 dark:text-purple-300 mt-3">
-                                💡 Configure all three: Gemini generates AI RCA → Slack sends alerts → GitHub creates PRs
+                                💡 Configure all three: Anthropic generates AI RCA → Slack sends alerts → GitHub creates PRs
                             </p>
                         </div>
                     </main>
@@ -1017,6 +1151,10 @@ Provide ONLY a 1-2 sentence RCA explanation. Be specific about the root cause.`;
 
         // Initial load and auto-refresh
         async function initDashboard() {
+            // Load credentials from backend first
+            await loadCredentialsFromBackend();
+            
+            // Then fetch and analyze logs
             await fetchAndAnalyzeLogs();
             if (window.incidents.length > 0 && !window.selectedIncident) {
                 window.selectedIncident = window.incidents[0];
