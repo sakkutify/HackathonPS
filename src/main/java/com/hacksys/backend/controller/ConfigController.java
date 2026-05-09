@@ -2,6 +2,8 @@ package com.hacksys.backend.controller;
 
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import java.util.*;
 import java.io.*;
 import java.time.LocalDateTime;
@@ -17,6 +19,7 @@ import java.time.format.DateTimeFormatter;
 @CrossOrigin(origins = "*")
 public class ConfigController {
 
+    private static final Logger logger = LoggerFactory.getLogger(ConfigController.class);
     private static final String TOKEN_USAGE_LOG = "logs/token-usage.json";
 
     /**
