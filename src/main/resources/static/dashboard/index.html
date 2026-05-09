@@ -205,25 +205,25 @@
                     
                     // Mark as processed IMMEDIATELY to prevent repeated retries
                     window.processedIncidentIds.add(incident.incident_id);
-                        // Generate AI-powered RCA if Anthropic is configured
-                        if (window.ANTHROPIC_API_KEY) {
-                            console.log(`[AI] Generating RCA for ${incident.incident_id}`);
-                            await generateRCAWithAnthropic(incident);
+                    
+                    // Generate AI-powered RCA if Anthropic is configured
+                    if (window.ANTHROPIC_API_KEY) {
+                        console.log(`[AI] Generating RCA for ${incident.incident_id}`);
+                        await generateRCAWithAnthropic(incident);
+                    }
+                    
+                    // Only send if confidence is high enough
+                    if (incident.confidence_rca >= 85) {
+                        console.log(`[Automation] Processing new incident: ${incident.incident_id}`);
+                        
+                        // Send Slack alert (if configured)
+                        if (window.SLACK_WEBHOOK_URL) {
+                            await sendSlackAlert(incident);
                         }
                         
-                        // Only send if confidence is high enough
-                        if (incident.confidence_rca >= 85) {
-                            console.log(`[Automation] Processing new incident: ${incident.incident_id}`);
-                            
-                            // Send Slack alert (if configured)
-                            if (window.SLACK_WEBHOOK_URL) {
-                                await sendSlackAlert(incident);
-                            }
-                            
-                            // Create GitHub PR (if configured)
-                            if (window.GITHUB_TOKEN) {
-                                await createGitHubPR(incident);
-                            }
+                        // Create GitHub PR (if configured)
+                        if (window.GITHUB_TOKEN) {
+                            await createGitHubPR(incident);
                         }
                     }
                 }
