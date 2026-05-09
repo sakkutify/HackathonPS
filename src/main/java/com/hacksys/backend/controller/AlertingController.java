@@ -253,10 +253,10 @@ public class AlertingController {
         }
 
         private void runGitPush(String githubToken, String branchName) throws IOException, InterruptedException {
-            String extraHeader = "AUTHORIZATION: bearer " + githubToken;
+            String basicAuth = Base64.getEncoder().encodeToString(("x-access-token:" + githubToken).getBytes(StandardCharsets.UTF_8));
             runGitCommand(List.of(
                     "-c",
-                    "http.extraHeader=" + extraHeader,
+                "http.extraHeader=AUTHORIZATION: Basic " + basicAuth,
                     "push",
                     "-u",
                     "origin",
