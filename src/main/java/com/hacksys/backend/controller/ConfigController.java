@@ -111,23 +111,38 @@ public class ConfigController {
                 stats.put("total_input_tokens", 0);
                 stats.put("total_output_tokens", 0);
                 stats.put("estimated_total_cost_usd", "0.000000");
+                stats.put("optimization_score", "EXCELLENT ⚡");
                 return ResponseEntity.ok(stats);
             }
 
-            // Parse token usage log
+            // Parse token usage log - each line is a JSON record
             int totalRequests = 0;
             long totalInputTokens = 0;
             long totalOutputTokens = 0;
             double totalCost = 0;
 
-            // This is a simplified version - in production use a JSON parser library
             String content = new String(java.nio.file.Files.readAllBytes(logFile.toPath()));
             String[] lines = content.split("\n");
 
             for (String line : lines) {
                 if (line.trim().isEmpty()) continue;
                 totalRequests++;
-                // Parse JSON would happen here with proper library
+                
+                try {
+                    // Parse each line as JSON object
+                    long inputTokens = extractJsonLong(line, "input_tokens");
+                    long outputTokens = extractJsonLong(line, "output_tokens");
+                    String costStr = extractJsonString(line, "estimated_cost_usd");
+                    
+                    totalInputTokens += inputTokens;
+                    totalOutputTokens += outputTokens;
+                    
+                    if (costStr != null && !costStr.isEmpty()) {
+                        totalCost += Double.parseDouble(costStr);
+                    }
+                } catch (NumberFormatException e) {
+                    logger.debug("Failed to parse token record: {}", line);
+                }
             }
 
             stats.put("total_requests", totalRequests);
@@ -136,11 +151,57 @@ public class ConfigController {
             stats.put("estimated_total_cost_usd", String.format("%.6f", totalCost));
             stats.put("optimization_score", calculateOptimizationScore(totalRequests, totalInputTokens));
 
+            logger.info("Token Usage Stats: {} requests, {} input tokens, {} output tokens, ${}", 
+                totalRequests, totalInputTokens, totalOutputTokens, String.format("%.4f", totalCost));
+
             return ResponseEntity.ok(stats);
         } catch (Exception e) {
+            logger.error("Error calculating token usage stats", e);
             stats.put("error", e.getMessage());
             return ResponseEntity.status(500).body(stats);
         }
+    }
+
+    private long extractJsonLong(String jsonLine, String fieldName) {
+        try {
+            String searchKey = "\"" + fieldName + "\":";
+            int keyIndex = jsonLine.indexOf(searchKey);
+            if (keyIndex == -1) return 0;
+            
+            int startNum = keyIndex + searchKey.length();
+            while (startNum < jsonLine.length() && !Character.isDigit(jsonLine.charAt(startNum))) {
+                startNum++;
+            }
+            
+            int endNum = startNum;
+            while (endNum < jsonLine.length() && Character.isDigit(jsonLine.charAt(endNum))) {
+                endNum++;
+            }
+            
+            if (startNum < endNum) {
+                return Long.parseLong(jsonLine.substring(startNum, endNum));
+            }
+        } catch (Exception e) {
+            logger.debug("Could not parse {} from JSON", fieldName);
+        }
+        return 0;
+    }
+
+    private String extractJsonString(String jsonLine, String fieldName) {
+        try {
+            String searchKey = "\"" + fieldName + "\":\"";
+            int keyIndex = jsonLine.indexOf(searchKey);
+            if (keyIndex == -1) return "";
+            
+            int startStr = keyIndex + searchKey.length();
+            int endStr = jsonLine.indexOf("\"", startStr);
+            if (endStr != -1) {
+                return jsonLine.substring(startStr, endStr);
+            }
+        } catch (Exception e) {
+            logger.debug("Could not parse {} from JSON", fieldName);
+        }
+        return "";
     }
 
     private void appendToTokenLog(Map<String, Object> record) throws IOException {
