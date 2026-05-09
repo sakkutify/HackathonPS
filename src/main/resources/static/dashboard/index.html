@@ -197,7 +197,14 @@
                 
                 // Send automation alerts for new incidents
                 for (const incident of newlyDetected) {
-                    if (!window.processedIncidentIds.has(incident.incident_id)) {
+                    // CRITICAL FIX: Check processedIncidentIds BEFORE attempting any automation
+                    if (window.processedIncidentIds.has(incident.incident_id)) {
+                        console.log(`[Dashboard] Incident ${incident.incident_id} already processed, skipping...`);
+                        continue;  // Skip to next incident
+                    }
+                    
+                    // Mark as processed IMMEDIATELY to prevent repeated retries
+                    window.processedIncidentIds.add(incident.incident_id);
                         // Generate AI-powered RCA if Anthropic is configured
                         if (window.ANTHROPIC_API_KEY) {
                             console.log(`[AI] Generating RCA for ${incident.incident_id}`);
@@ -218,7 +225,6 @@
                                 await createGitHubPR(incident);
                             }
                         }
-                        window.processedIncidentIds.add(incident.incident_id);
                     }
                 }
                 
@@ -531,9 +537,17 @@
                 window.tokenUsageStats.totalInputTokens += inputTokens;
                 window.tokenUsageStats.totalOutputTokens += outputTokens;
                 
-                // Claude 3.5 Sonnet pricing: $3 per 1M input tokens, $15 per 1M output tokens
-                const inputCost = (inputTokens / 1_000_000) * 3;
-                const outputCost = (outputTokens / 1_000_000) * 15;
+                // Detect model and use appropriate pricing
+                let inputCost, outputCost;
+                if (window.ANTHROPIC_MODEL && window.ANTHROPIC_MODEL.includes('haiku')) {
+                    // Claude Haiku: $1 per 1M input, $5 per 1M output (70% cheaper!)
+                    inputCost = (inputTokens / 1_000_000) * 1;
+                    outputCost = (outputTokens / 1_000_000) * 5;
+                } else {
+                    // Claude Sonnet: $3 per 1M input, $15 per 1M output
+                    inputCost = (inputTokens / 1_000_000) * 3;
+                    outputCost = (outputTokens / 1_000_000) * 15;
+                }
                 const totalCost = inputCost + outputCost;
                 window.tokenUsageStats.totalCostUSD += totalCost;
                 

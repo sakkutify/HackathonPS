@@ -67,10 +67,26 @@ public class ConfigController {
             usageRecord.put("total_tokens", inputTokens + outputTokens);
             usageRecord.put("incident_id", incidentId);
 
-            // Calculate cost (Claude 3.5 Sonnet pricing as of May 2024)
-            // Input: $3 per 1M tokens, Output: $15 per 1M tokens
-            double inputCost = (inputTokens / 1_000_000.0) * 3;
-            double outputCost = (outputTokens / 1_000_000.0) * 15;
+            // Calculate cost - detect model and use appropriate pricing
+            double inputCost, outputCost;
+            
+            if (model != null && model.contains("haiku")) {
+                // Claude Haiku: $1 per 1M input, $5 per 1M output (70% cheaper!)
+                inputCost = (inputTokens / 1_000_000.0) * 1;
+                outputCost = (outputTokens / 1_000_000.0) * 5;
+                usageRecord.put("model_pricing", "haiku (cheapest)");
+            } else if (model != null && model.contains("sonnet")) {
+                // Claude Sonnet: $3 per 1M input, $15 per 1M output
+                inputCost = (inputTokens / 1_000_000.0) * 3;
+                outputCost = (outputTokens / 1_000_000.0) * 15;
+                usageRecord.put("model_pricing", "sonnet");
+            } else {
+                // Default to Sonnet pricing
+                inputCost = (inputTokens / 1_000_000.0) * 3;
+                outputCost = (outputTokens / 1_000_000.0) * 15;
+                usageRecord.put("model_pricing", "default");
+            }
+            
             usageRecord.put("estimated_cost_usd", String.format("%.6f", inputCost + outputCost));
 
             // Append to token usage log

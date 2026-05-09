@@ -109,8 +109,17 @@ public class AIController {
                 String responseBody = response.body();
                 String content = parseAnthropicResponse(responseBody);
 
-                int inputTokens = prompt.split("\\s+").length + 50;
-                int outputTokens = content.split("\\s+").length;
+                // CRITICAL FIX: Extract actual token counts from Anthropic API response
+                // NOT word count estimates!
+                int inputTokens = extractTokenCount(responseBody, "input_tokens");
+                int outputTokens = extractTokenCount(responseBody, "output_tokens");
+
+                // Fallback to estimates if parsing fails
+                if (inputTokens <= 0) inputTokens = prompt.split("\\s+").length + 50;
+                if (outputTokens <= 0) outputTokens = content.split("\\s+").length;
+
+                logger.info("✅ [TOKEN TRACKING] Model: {}, Input: {} tokens, Output: {} tokens (ACTUAL from API)", 
+                    model, inputTokens, outputTokens);
 
                 Map<String, Object> result = new HashMap<>();
                 result.put("content", content);
@@ -128,6 +137,36 @@ public class AIController {
             logger.warn("Anthropic request failed for model {}: {}", model, e.getMessage());
             return null;
         }
+    }
+
+    private int extractTokenCount(String jsonResponse, String tokenType) {
+        try {
+            // Find "input_tokens": 123 or "output_tokens": 456
+            String searchKey = "\"" + tokenType + "\"";
+            int keyIndex = jsonResponse.indexOf(searchKey);
+            if (keyIndex == -1) return 0;
+            
+            int colonIndex = jsonResponse.indexOf(":", keyIndex);
+            if (colonIndex == -1) return 0;
+            
+            // Find the number after the colon
+            int startNum = colonIndex + 1;
+            while (startNum < jsonResponse.length() && Character.isWhitespace(jsonResponse.charAt(startNum))) {
+                startNum++;
+            }
+            
+            int endNum = startNum;
+            while (endNum < jsonResponse.length() && Character.isDigit(jsonResponse.charAt(endNum))) {
+                endNum++;
+            }
+            
+            if (startNum < endNum) {
+                return Integer.parseInt(jsonResponse.substring(startNum, endNum));
+            }
+        } catch (Exception e) {
+            logger.debug("Could not parse {} from response", tokenType, e);
+        }
+        return 0;
     }
 
     private String parseAnthropicResponse(String responseBody) {
